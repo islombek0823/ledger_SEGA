@@ -1,0 +1,19 @@
+# Environment variables and secrets
+.env
+.env.*
+!.env.example
+
+# Frontend dependencies and build output
+**/node_modules/
+**/dist/
+
+# Operating system and logs
+.DS_Store
+*.log
+
+# Backup files
+*.backup
+
+# Go build output
+*.exe
+*.test
