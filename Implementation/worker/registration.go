@@ -3,18 +3,26 @@ package worker
 import (
 	"database/sql"
 	"fmt"
+	"strings"
 	"time"
 )
 
-// RegisterOrGetWorker finds an existing worker or registers a new one.
 func RegisterOrGetWorker(db *sql.DB, workerName string) (int, error) {
+	workerName = strings.TrimSpace(workerName)
+	if workerName == "" {
+		return 0, fmt.Errorf("worker name cannot be empty")
+	}
+
 	var workerID int
 
 	err := db.QueryRow(`
 		SELECT worker_id
 		FROM workers
-		WHERE worker_name = $1
-		ORDER BY worker_id
+		WHERE LOWER(TRIM(worker_name)) = LOWER($1)
+		ORDER BY
+			CASE WHEN status = 'ACTIVE' THEN 0 ELSE 1 END,
+			last_heartbeat DESC NULLS LAST,
+			worker_id DESC
 		LIMIT 1
 	`, workerName).Scan(&workerID)
 
@@ -46,7 +54,6 @@ func RegisterOrGetWorker(db *sql.DB, workerName string) (int, error) {
 	return workerID, nil
 }
 
-// UpdateHeartbeat refreshes the worker's last heartbeat timestamp.
 func UpdateHeartbeat(db *sql.DB, workerID int) error {
 	result, err := db.Exec(`
 		UPDATE workers
@@ -71,8 +78,12 @@ func UpdateHeartbeat(db *sql.DB, workerID int) error {
 	return nil
 }
 
-// StartHeartbeat sends a heartbeat every interval until stop is closed.
 func StartHeartbeat(db *sql.DB, workerID int, interval time.Duration, stop <-chan struct{}) {
+	if interval <= 0 {
+		fmt.Println("Heartbeat interval must be positive")
+		return
+	}
+
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
 
@@ -88,4 +99,76 @@ func StartHeartbeat(db *sql.DB, workerID int, interval time.Duration, stop <-cha
 			return
 		}
 	}
+}
+
+func MarkInactiveWorkers(db *sql.DB, timeout time.Duration) (int64, error) {
+	if timeout <= 0 {
+		return 0, fmt.Errorf("heartbeat timeout must be positive")
+	}
+
+	result, err := db.Exec(`
+		UPDATE workers
+		SET status = 'INACTIVE'
+		WHERE status = 'ACTIVE'
+		  AND (
+		      last_heartbeat IS NULL
+		      OR last_heartbeat < CURRENT_TIMESTAMP - ($1 * INTERVAL '1 second')
+		  )
+	`, timeout.Seconds())
+
+	if err != nil {
+		return 0, fmt.Errorf("could not mark inactive workers: %w", err)
+	}
+
+	rows, err := result.RowsAffected()
+	if err != nil {
+		return 0, err
+	}
+
+	return rows, nil
+}
+
+func RecoverJobsFromInactiveWorkers(db *sql.DB) (int64, error) {
+	result, err := db.Exec(`
+		WITH recovered_attempts AS (
+				UPDATE job_attempts AS a
+			SET status = 'FAILED',
+			    finished_at = CURRENT_TIMESTAMP
+			FROM workers AS w
+			WHERE a.worker_id = w.worker_id
+			  AND a.status = 'RUNNING'
+			  AND w.status = 'INACTIVE'
+			  AND EXISTS (
+			      SELECT 1
+			      FROM jobs AS j
+			      WHERE j.job_id = a.job_id
+			        AND j.status = 'RUNNING'
+			  )
+			RETURNING a.job_id, a.attempt_number
+		),
+		recovered_jobs AS (
+			SELECT job_id, MAX(attempt_number) AS max_attempt
+			FROM recovered_attempts
+			GROUP BY job_id
+		)
+		UPDATE jobs AS j
+		SET status = CASE
+			WHEN r.max_attempt >= $1 THEN 'DEAD_LETTER'
+			ELSE 'RETRYING'
+		END
+		FROM recovered_jobs AS r
+		WHERE j.job_id = r.job_id
+		  AND j.status = 'RUNNING'
+	`, MaxAttempts)
+
+	if err != nil {
+		return 0, fmt.Errorf("job recovery failed: %w", err)
+	}
+
+	count, err := result.RowsAffected()
+	if err != nil {
+		return 0, err
+	}
+
+	return count, nil
 }

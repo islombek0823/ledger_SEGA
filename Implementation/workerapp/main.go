@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"ledger/Implementation/database"
+	"ledger/Implementation/scheduler"
 	"ledger/Implementation/worker"
 )
 
@@ -13,7 +14,6 @@ func main() {
 	db := database.Connect()
 	defer db.Close()
 
-	// Register this worker or retrieve its existing ID.
 	workerID, err := worker.RegisterOrGetWorker(db, "worker-01")
 	if err != nil {
 		log.Fatal("Worker registration failed:", err)
@@ -21,13 +21,13 @@ func main() {
 
 	fmt.Printf("Ledger Worker connected! Worker ID: %d\n", workerID)
 
-	// Send a heartbeat every 10 seconds.
 	stopHeartbeat := make(chan struct{})
 	defer close(stopHeartbeat)
 
 	go worker.StartHeartbeat(db, workerID, 10*time.Second, stopHeartbeat)
 
 	fmt.Println("Worker heartbeat started.")
+	go scheduler.Start(db, 10*time.Second)
 	fmt.Println("Waiting for queued jobs...")
 
 	for {

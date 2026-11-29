@@ -38,12 +38,16 @@ func ProcessNextJob(db *sql.DB, workerID int) error {
 	var payload []byte
 
 	err = tx.QueryRow(`
-		SELECT job_id, job_name, payload
-		FROM jobs
-		WHERE status IN ('QUEUED', 'RETRYING')
-		ORDER BY created_at ASC
-		LIMIT 1
-		FOR UPDATE SKIP LOCKED
+		SELECT jobs.job_id, jobs.job_name, jobs.payload
+                FROM jobs
+                LEFT JOIN queues q ON jobs.queue_id = q.queue_id
+                WHERE jobs.status IN ('QUEUED', 'RETRYING')
+                ORDER BY
+                    CASE WHEN q.queue_id IS NULL THEN 1 ELSE 0 END ASC,
+                    q.priority ASC NULLS LAST,
+                    jobs.created_at ASC
+                LIMIT 1
+                FOR UPDATE OF jobs SKIP LOCKED
 	`).Scan(&jobID, &jobName, &payload)
 
 	if err == sql.ErrNoRows {

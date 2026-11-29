@@ -19,7 +19,7 @@ func getEnv(key, fallback string) string {
 
 func Connect() *sql.DB {
 	host := getEnv("DB_HOST", "localhost")
-	port := getEnv("DB_PORT", "5433")
+	port := getEnv("DB_PORT", "5432")
 	user := getEnv("DB_USER", "ledger")
 	password := os.Getenv("DB_PASSWORD")
 	dbname := getEnv("DB_NAME", "ledger_db")

@@ -13,6 +13,7 @@ import (
 type JobRequest struct {
 	JobName string          `json:"job_name"`
 	Payload json.RawMessage `json:"payload"`
+	QueueID *int            `json:"queue_id"`
 }
 
 type Job struct {
@@ -61,8 +62,7 @@ func createJobHandler(db *sql.DB) http.HandlerFunc {
 			`)
 
 			if err != nil {
-				http.Error(w, "Could not retrieve jobs",
-					http.StatusInternalServerError)
+				http.Error(w, "Could not retrieve jobs", http.StatusInternalServerError)
 				return
 			}
 			defer rows.Close()
@@ -71,25 +71,18 @@ func createJobHandler(db *sql.DB) http.HandlerFunc {
 
 			for rows.Next() {
 				var job Job
-
 				if err := rows.Scan(
-					&job.JobID,
-					&job.JobName,
-					&job.Status,
-					&job.Payload,
-					&job.CreatedAt,
+					&job.JobID, &job.JobName, &job.Status,
+					&job.Payload, &job.CreatedAt,
 				); err != nil {
-					http.Error(w, "Could not read jobs",
-						http.StatusInternalServerError)
+					http.Error(w, "Could not read jobs", http.StatusInternalServerError)
 					return
 				}
-
 				jobs = append(jobs, job)
 			}
 
 			if err := rows.Err(); err != nil {
-				http.Error(w, "Error reading jobs",
-					http.StatusInternalServerError)
+				http.Error(w, "Error reading jobs", http.StatusInternalServerError)
 				return
 			}
 
@@ -99,17 +92,14 @@ func createJobHandler(db *sql.DB) http.HandlerFunc {
 		}
 
 		if r.Method != http.MethodPost {
-			http.Error(w, "Only GET and POST requests are allowed",
-				http.StatusMethodNotAllowed)
+			http.Error(w, "Only GET and POST requests are allowed", http.StatusMethodNotAllowed)
 			return
 		}
 
 		var request JobRequest
 
-		if err := json.NewDecoder(r.Body).Decode(&request); err != nil ||
-			request.JobName == "" {
-			http.Error(w, "Invalid job request",
-				http.StatusBadRequest)
+		if err := json.NewDecoder(r.Body).Decode(&request); err != nil || request.JobName == "" {
+			http.Error(w, "Invalid job request", http.StatusBadRequest)
 			return
 		}
 
@@ -118,27 +108,42 @@ func createJobHandler(db *sql.DB) http.HandlerFunc {
 		}
 
 		if !json.Valid(request.Payload) {
-			http.Error(w, "Invalid JSON payload",
-				http.StatusBadRequest)
+			http.Error(w, "Invalid JSON payload", http.StatusBadRequest)
 			return
+		}
+
+		if request.QueueID != nil {
+			var queueExists bool
+			err := db.QueryRow(`
+				SELECT EXISTS (
+					SELECT 1 FROM queues WHERE queue_id = $1
+				)
+			`, *request.QueueID).Scan(&queueExists)
+
+			if err != nil {
+				http.Error(w, "Could not validate queue", http.StatusInternalServerError)
+				return
+			}
+
+			if !queueExists {
+				http.Error(w, "Queue does not exist", http.StatusBadRequest)
+				return
+			}
 		}
 
 		jobID, err := generateJobID()
 		if err != nil {
-			http.Error(w, "Could not generate job ID",
-				http.StatusInternalServerError)
+			http.Error(w, "Could not generate job ID", http.StatusInternalServerError)
 			return
 		}
 
-		_, err = db.Exec(
-			`INSERT INTO jobs (job_id, job_name, payload, status)
-			 VALUES ($1, $2, $3, $4)`,
-			jobID, request.JobName, string(request.Payload), "QUEUED",
-		)
+		_, err = db.Exec(`
+			INSERT INTO jobs (job_id, job_name, payload, status, queue_id)
+			VALUES ($1, $2, $3, $4, $5)
+		`, jobID, request.JobName, string(request.Payload), "QUEUED", request.QueueID)
 
 		if err != nil {
-			http.Error(w, "Could not save job to database",
-				http.StatusInternalServerError)
+			http.Error(w, "Could not save job to database", http.StatusInternalServerError)
 			return
 		}
 
@@ -149,6 +154,7 @@ func createJobHandler(db *sql.DB) http.HandlerFunc {
 			"job_id":   jobID,
 			"job_name": request.JobName,
 			"status":   "QUEUED",
+			"queue_id": request.QueueID,
 			"message":  "Job submitted successfully",
 		})
 	}
@@ -158,8 +164,7 @@ func getJobAttemptsHandler(db *sql.DB) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 
 		if r.Method != http.MethodGet {
-			http.Error(w, "Only GET requests are allowed",
-				http.StatusMethodNotAllowed)
+			http.Error(w, "Only GET requests are allowed", http.StatusMethodNotAllowed)
 			return
 		}
 
@@ -180,8 +185,7 @@ func getJobAttemptsHandler(db *sql.DB) http.HandlerFunc {
 		`, jobID)
 
 		if err != nil {
-			http.Error(w, "Could not retrieve job attempts",
-				http.StatusInternalServerError)
+			http.Error(w, "Could not retrieve job attempts", http.StatusInternalServerError)
 			return
 		}
 		defer rows.Close()
@@ -203,8 +207,7 @@ func getJobAttemptsHandler(db *sql.DB) http.HandlerFunc {
 			)
 
 			if err != nil {
-				http.Error(w, "Could not read job attempts",
-					http.StatusInternalServerError)
+				http.Error(w, "Could not read job attempts", http.StatusInternalServerError)
 				return
 			}
 
@@ -222,8 +225,7 @@ func getJobAttemptsHandler(db *sql.DB) http.HandlerFunc {
 		}
 
 		if err := rows.Err(); err != nil {
-			http.Error(w, "Error reading attempts",
-				http.StatusInternalServerError)
+			http.Error(w, "Error reading job attempts", http.StatusInternalServerError)
 			return
 		}
 
